@@ -22,10 +22,15 @@ class LockService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastKick = 0L
 
-    // Uygulamanın içindeyken süre biterse de yakalamak için saniyede bir kontrol
+    private var lastPoll = System.currentTimeMillis()
+
+    // Her saniye ucuz bir zaman kontrolü. Pencere sorgusu (ağır) sadece bir uygulamanın
+    // geçici süresi bittiği anda, bir kez yapılır.
     private val poll = object : Runnable {
         override fun run() {
-            if (Store.locked.isNotEmpty()) rootInActiveWindow?.packageName?.toString()?.let { enforce(it) }
+            val now = System.currentTimeMillis()
+            if (Store.expiredBetween(lastPoll, now)) rootInActiveWindow?.packageName?.toString()?.let { enforce(it) }
+            lastPoll = now
             handler.postDelayed(this, 1000)
         }
     }
