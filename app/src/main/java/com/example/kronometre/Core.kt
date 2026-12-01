@@ -172,6 +172,9 @@ object Store {
     fun isAllowed(pkg: String, now: Long) = pkg !in locked || (until[pkg] ?: 0L) > now
     fun remaining(pkg: String, now: Long) = ((until[pkg] ?: 0L) - now).coerceAtLeast(0)
 
+    /** (a, b] aralığında bir uygulamanın geçici süresi bitti mi? */
+    fun expiredBetween(a: Long, b: Long) = until.values.any { it > a && it <= b }
+
     /** 1 kredi = 1 dakika. */
     fun buy(pkg: String, minutes: Int, now: Long): Boolean {
         tick(now)
@@ -258,6 +261,7 @@ data class AppInfo(val pkg: String, val label: String, val icon: ImageBitmap, va
 
 object Apps {
     private val icons = HashMap<String, ImageBitmap>()
+    private val labels = HashMap<String, String>()
     // Acil arama / ayarlar kilitlenmesin diye listeden çıkarılır
     private val skip = listOf("dialer", "emergency", "incallui", "com.android.settings", "com.android.systemui")
 
@@ -297,7 +301,7 @@ object Apps {
             .map { ri ->
                 val p = ri.activityInfo.packageName
                 val icon = icons.getOrPut(p) { ri.loadIcon(pm).toBitmap(96, 96).asImageBitmap() }
-                AppInfo(p, ri.loadLabel(pm).toString(), icon, usage[p] ?: 0L)
+                AppInfo(p, labels.getOrPut(p) { ri.loadLabel(pm).toString() }, icon, usage[p] ?: 0L)
             }
             .sortedWith(compareByDescending<AppInfo> { it.minutes }.thenBy { it.label.lowercase() })
     }
