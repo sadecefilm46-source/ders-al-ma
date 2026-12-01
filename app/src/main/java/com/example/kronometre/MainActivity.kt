@@ -37,6 +37,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -48,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -63,6 +68,16 @@ private val MONTHS = listOf("Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Hazira
 private val GREEN = Color(0xFF16A34A)
 private fun fh(h: Float) = String.format(Locale("tr", "TR"), "%.1f", h)
 
+/** Sadece küçük, hızlı güncellenen parçalar bunu okur; tüm ekran her 50 ms yeniden çizilmez. */
+object UiClock { val now = mutableLongStateOf(System.currentTimeMillis()) }
+
+@Composable
+fun rememberNow(periodMs: Long): Long {
+    var n by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(periodMs) { while (true) { delay(periodMs); n = System.currentTimeMillis() } }
+    return n
+}
+
 class MainActivity : ComponentActivity() {
     private val tabRequest = mutableIntStateOf(-1)
     private val notifPerm = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -75,6 +90,11 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) { val n = System.currentTimeMillis(); Store.tick(n); UiClock.now.longValue = n; delay(50) }
+            }
+        }
         setContent { AppTheme { Surface(Modifier.fillMaxSize()) { Root(tabRequest.intValue) } } }
     }
 
@@ -90,33 +110,27 @@ fun Root(tabRequest: Int) {
     val ctx = LocalContext.current
     var tab by remember { mutableIntStateOf(1) }
     LaunchedEffect(tabRequest) { if (tabRequest >= 0) tab = tabRequest }
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var usageOk by remember { mutableStateOf(Apps.hasUsageAccess(ctx)) }
     var a11yOk by remember { mutableStateOf(Apps.isServiceEnabled(ctx)) }
+    var skipped by remember { mutableStateOf(Store.skipOnb) }
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
 
     LaunchedEffect(Unit) {
-        var n = 0
-        while (true) {
-            now = System.currentTimeMillis(); Store.tick(now)
-            if (n++ % 20 == 0) { usageOk = Apps.hasUsageAccess(ctx); a11yOk = Apps.isServiceEnabled(ctx) }
-            delay(50)
-        }
+        while (true) { usageOk = Apps.hasUsageAccess(ctx); a11yOk = Apps.isServiceEnabled(ctx); delay(1000) }
     }
-    LaunchedEffect(usageOk) {
-        while (true) { apps = withContext(Dispatchers.Default) { Apps.load(ctx) }; delay(30_000) }
+    val needApps = tab == 2 || tab == 3
+    LaunchedEffect(usageOk, needApps) {
+        if (needApps) while (true) { apps = withContext(Dispatchers.Default) { Apps.load(ctx) }; delay(60_000) }
     }
 
-    if (!usageOk && !Store.skipOnb) { Onboarding(); return }
+    if (!usageOk && !skipped) { Onboarding { Store.setSkip(); skipped = true }; return }
 
-    val cs = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(16.dp, 12.dp), verticalAlignment = Alignment.CenterVertically,
+            Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(TITLES[tab], fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                Text(String.format(Locale("tr", "TR"), "%.2f kredi", Store.credits), color = cs.onPrimary, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.background(cs.primary, RoundedCornerShape(50)).padding(14.dp, 8.dp))
+                CreditChip()
             }
             Row(Modifier.weight(1f)) {
                 Column(Modifier.width(108.dp).fillMaxHeight().verticalScroll(rememberScrollState())) {
@@ -124,31 +138,45 @@ fun Root(tabRequest: Int) {
                 }
                 Box(Modifier.weight(1f)) {
                     when (tab) {
-                        0 -> PomoScreen(now)
-                        1 -> TimerScreen(now)
+                        0 -> PomoScreen()
+                        1 -> TimerScreen()
                         2 -> AppsScreen(apps, usageOk, a11yOk)
-                        3 -> StoreScreen(apps, now)
-                        4 -> ReportScreen(now)
-                        else -> CalendarScreen(now)
+                        3 -> StoreScreen(apps)
+                        4 -> ReportScreen()
+                        else -> CalendarScreen()
                     }
                 }
             }
         }
-        if (Store.checkUntil > now) {
-            Card(Modifier.align(Alignment.TopCenter).systemBarsPadding().padding(12.dp).fillMaxWidth(), elevation = CardDefaults.cardElevation(8.dp)) {
-                Column(Modifier.padding(14.dp)) {
-                    Text("Dersin başında mısın?", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                    Text("${(Store.checkUntil - now + 999) / 1000} sn içinde cevap vermezsen süre durur", fontSize = 12.sp, color = cs.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { Store.confirm(System.currentTimeMillis()) }) { Text("Evet") }
-                }
-            }
+        CheckBanner(Modifier.align(Alignment.TopCenter))
+    }
+}
+
+@Composable
+fun CreditChip() {
+    val cs = MaterialTheme.colorScheme
+    UiClock.now.longValue
+    Text(String.format(Locale("tr", "TR"), "%.2f kredi", Store.credits), color = cs.onPrimary, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.background(cs.primary, RoundedCornerShape(50)).padding(14.dp, 8.dp).clearAndSetSemantics {})
+}
+
+@Composable
+fun CheckBanner(modifier: Modifier) {
+    val now = UiClock.now.longValue
+    if (Store.checkUntil <= now) return
+    Card(modifier.systemBarsPadding().padding(12.dp).fillMaxWidth(), elevation = CardDefaults.cardElevation(8.dp)) {
+        Column(Modifier.padding(14.dp)) {
+            Text("Dersin başında mısın?", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text("${(Store.checkUntil - now + 999) / 1000} sn içinde cevap vermezsen süre durur", fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = { Store.confirm(System.currentTimeMillis()) }) { Text("Evet") }
         }
     }
 }
 
 @Composable
-fun Onboarding() {
+fun Onboarding(onSkip: () -> Unit) {
     val ctx = LocalContext.current
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(32.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {
@@ -161,7 +189,7 @@ fun Onboarding() {
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
         Button(onClick = { ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }) { Text("İzin ver") }
-        TextButton(onClick = { Store.setSkip() }) { Text("Şimdilik geç") }
+        TextButton(onClick = onSkip) { Text("Şimdilik geç") }
     }
 }
 
@@ -192,29 +220,31 @@ fun RoundBtn(text: String, size: Dp = 36.dp, onClick: () -> Unit) {
 
 // ---------------- Kronometre ----------------
 @Composable
-fun TimerScreen(now: Long) {
+fun TimerScreen() {
     val cs = MaterialTheme.colorScheme
+    UiClock.now.longValue
     val ms = Store.elapsed
     val clock = Store.style == "clock"
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.background(cs.surfaceVariant, RoundedCornerShape(50)).padding(4.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.background(cs.surfaceVariant, RoundedCornerShape(50)).padding(3.dp)) {
             Chip("Kronometre", !clock) { Store.setStyle("stopwatch") }
             Chip("Saat", clock) { Store.setStyle("clock") }
         }
-        Spacer(Modifier.height(16.dp))
-        Dial(ms, clock, Modifier.fillMaxWidth().widthIn(max = 260.dp).aspectRatio(1f))
+        // Kadran, kalan boşluğa sığacak şekilde otomatik boyutlanır
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Dial(ms, clock, Modifier.size(minOf(maxWidth, maxHeight)))
+        }
         val s = ms / 1000; val m = s / 60; val h = m / 60
         Text(buildAnnotatedString {
             append((if (h > 0) "$h:" else "") + "%02d:%02d".format(m % 60, s % 60))
-            withStyle(SpanStyle(fontSize = 26.sp, color = cs.onSurfaceVariant)) { append(".%02d".format(ms % 1000 / 10)) }
-        }, style = TextStyle(fontSize = 48.sp, fontWeight = FontWeight.Light, fontFeatureSettings = "tnum"), modifier = Modifier.padding(top = 12.dp))
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            withStyle(SpanStyle(fontSize = 20.sp, color = cs.onSurfaceVariant)) { append(".%02d".format(ms % 1000 / 10)) }
+        }, style = TextStyle(fontSize = 38.sp, fontWeight = FontWeight.Light, fontFeatureSettings = "tnum"),
+            modifier = Modifier.clearAndSetSemantics {})
+        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(onClick = { Store.resetSw(System.currentTimeMillis()) }) { Text("Sıfırla") }
             Button(onClick = { Store.toggleSw(System.currentTimeMillis()) }) { Text(if (Store.sw) "Durdur" else "Başlat") }
         }
-        Text("Açıkken kredi kazanırsın\n1 saat = 5 kredi · 1 dk = 0,08 kredi", fontSize = 13.sp, textAlign = TextAlign.Center,
-            color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 18.dp), lineHeight = 20.sp)
+        Text("1 saat = 5 kredi · 1 dk = 0,08 kredi", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -258,46 +288,46 @@ fun Dial(ms: Long, clock: Boolean, modifier: Modifier) {
 
 // ---------------- Pomodoro ----------------
 @Composable
-fun PomoScreen(now: Long) {
+fun PomoScreen() {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    UiClock.now.longValue
     val work = Store.pPhase == "work"
     val total = (if (work) Store.pw else Store.pb) * 60_000L
     val frac = (Store.pRem.toFloat() / total).coerceIn(0f, 1f)
     val color = if (work) cs.primary else GREEN
     fun adj(w: Boolean, d: Int) { if (!Store.adjust(w, d)) Toast.makeText(ctx, "Önce durdur", Toast.LENGTH_SHORT).show() }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.fillMaxWidth().widthIn(max = 260.dp).aspectRatio(1f), contentAlignment = Alignment.Center) {
-            Canvas(Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2 * 0.88f
-                drawCircle(cs.surfaceVariant, r, center, style = Stroke(14f))
-                drawArc(color, -90f, 360f * frac, false, Offset(center.x - r, center.y - r), Size(2 * r, 2 * r),
-                    style = Stroke(width = 14f, cap = StrokeCap.Round))
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(mmss(Store.pRem), style = TextStyle(fontSize = 44.sp, fontWeight = FontWeight.Light, fontFeatureSettings = "tnum"))
-                Text(if (work) "Çalışma" else "Mola", color = cs.onSurfaceVariant)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        for ((label, v, w) in listOf(Triple("Çalışma", Store.pw, true), Triple("Mola", Store.pb, false))) {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp).background(cs.surfaceVariant, RoundedCornerShape(14.dp)).padding(10.dp, 8.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(label)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RoundBtn("−") { adj(w, -1) }
-                    Text("$v dk", Modifier.widthIn(min = 48.dp), textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold)
-                    RoundBtn("+") { adj(w, 1) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(minOf(maxWidth, maxHeight)), contentAlignment = Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val r = size.minDimension / 2 * 0.88f
+                    drawCircle(cs.surfaceVariant, r, center, style = Stroke(14f))
+                    drawArc(color, -90f, 360f * frac, false, Offset(center.x - r, center.y - r), Size(2 * r, 2 * r),
+                        style = Stroke(width = 14f, cap = StrokeCap.Round))
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clearAndSetSemantics {}) {
+                    Text(mmss(Store.pRem), style = TextStyle(fontSize = 38.sp, fontWeight = FontWeight.Light, fontFeatureSettings = "tnum"))
+                    Text(if (work) "Çalışma" else "Mola", color = cs.onSurfaceVariant, fontSize = 14.sp)
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        for ((label, v, w) in listOf(Triple("Çalışma", Store.pw, true), Triple("Mola", Store.pb, false))) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp).background(cs.surfaceVariant, RoundedCornerShape(14.dp)).padding(10.dp, 4.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, fontSize = 14.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    RoundBtn("−", 32.dp) { adj(w, -1) }
+                    Text("$v dk", Modifier.widthIn(min = 44.dp), textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    RoundBtn("+", 32.dp) { adj(w, 1) }
+                }
+            }
+        }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             FilledTonalButton(onClick = { Store.resetP(System.currentTimeMillis()) }) { Text("Sıfırla") }
             Button(onClick = { Store.toggleP(System.currentTimeMillis()) }) { Text(if (Store.pRun) "Durdur" else "Başlat") }
         }
-        Text("Kredi sadece çalışma süresinde birikir,\nmolada birikmez.", fontSize = 13.sp, textAlign = TextAlign.Center,
-            color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp), lineHeight = 20.sp)
+        Text("Kredi sadece çalışma süresinde birikir", fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -336,8 +366,9 @@ fun AppsScreen(apps: List<AppInfo>, usageOk: Boolean, a11yOk: Boolean) {
 }
 
 @Composable
-fun StoreScreen(apps: List<AppInfo>, now: Long) {
+fun StoreScreen(apps: List<AppInfo>) {
     val ctx = LocalContext.current
+    val now = rememberNow(1000)
     val sel = remember { mutableStateMapOf<String, Int>() }
     val list = apps.filter { it.pkg in Store.locked }
     if (list.isEmpty()) {
@@ -397,7 +428,8 @@ fun Chart(values: List<Float>, labels: List<String>, hi: Int, dec: Boolean, smal
 }
 
 @Composable
-fun ReportScreen(now: Long) {
+fun ReportScreen() {
+    val now = rememberNow(2000)
     val cal = Calendar.getInstance().apply { timeInMillis = now }
     val week = Store.weekHours(now)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
@@ -410,7 +442,8 @@ fun ReportScreen(now: Long) {
 
 // ---------------- Takvim ----------------
 @Composable
-fun CalendarScreen(now: Long) {
+fun CalendarScreen() {
+    val now = rememberNow(2000)
     val cs = MaterialTheme.colorScheme
     var off by remember { mutableIntStateOf(0) }
     var sel by remember { mutableStateOf(Store.key(now)) }
