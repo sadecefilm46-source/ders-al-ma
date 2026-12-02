@@ -55,7 +55,7 @@ object Store {
     private var lastTs = 0L
     private var lastSave = 0L
     val locked = mutableSetOf<String>()
-    private val until = HashMap<String, Long>()
+    private val bal = HashMap<String, Long>()          // uygulama -> kalan kullanım hakkı (ms), sadece kullanıldıkça düşer
     val days = HashMap<String, Long>()             // "yyyy-MM-dd" -> çalışılan ms
     private val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
@@ -75,7 +75,7 @@ object Store {
         resumeSw = sp.getBoolean("resumeSw", false); resumeP = sp.getBoolean("resumeP", false)
         lastTs = sp.getLong("lastTs", 0L); skipOnb = sp.getBoolean("skipOnb", false)
         locked.addAll(sp.getStringSet("locked", emptySet()) ?: emptySet())
-        try { val j = JSONObject(sp.getString("until", "{}") ?: "{}"); j.keys().forEach { until[it] = j.getLong(it) } } catch (_: Exception) {}
+        try { val j = JSONObject(sp.getString("bal", "{}") ?: "{}"); j.keys().forEach { bal[it] = j.getLong(it) } } catch (_: Exception) {}
         try { val j = JSONObject(sp.getString("days", "{}") ?: "{}"); j.keys().forEach { days[it] = j.getLong(it) } } catch (_: Exception) {}
         Notif.channels(app)
     }
@@ -89,7 +89,7 @@ object Store {
             .putBoolean("resumeSw", resumeSw).putBoolean("resumeP", resumeP)
             .putLong("lastTs", lastTs).putBoolean("skipOnb", skipOnb)
             .putStringSet("locked", locked.toSet())
-            .putString("until", JSONObject(until as Map<*, *>).toString())
+            .putString("bal", JSONObject(bal as Map<*, *>).toString())
             .putString("days", JSONObject(days as Map<*, *>).toString()).apply()
     }
 
@@ -168,19 +168,23 @@ object Store {
     fun setSkip() { skipOnb = true; save() }
 
     // ---- kilit / mağaza ----
-    fun setLocked(pkg: String, v: Boolean) { if (v) locked.add(pkg) else { locked.remove(pkg); until.remove(pkg) }; save() }
-    fun isAllowed(pkg: String, now: Long) = pkg !in locked || (until[pkg] ?: 0L) > now
-    fun remaining(pkg: String, now: Long) = ((until[pkg] ?: 0L) - now).coerceAtLeast(0)
+    fun setLocked(pkg: String, v: Boolean) { if (v) locked.add(pkg) else locked.remove(pkg); save() }
+    fun isAllowed(pkg: String, now: Long = 0L) = pkg !in locked || (bal[pkg] ?: 0L) > 0L
+    fun remaining(pkg: String, now: Long = 0L) = bal[pkg] ?: 0L
 
-    /** (a, b] aralığında bir uygulamanın geçici süresi bitti mi? */
-    fun expiredBetween(a: Long, b: Long) = until.values.any { it > a && it <= b }
+    /** Kilitli uygulama kullanılırken çağrılır: kullanılan süre kadar hakkı düşürür. */
+    fun consume(pkg: String, ms: Long) {
+        val b = bal[pkg] ?: return
+        bal[pkg] = (b - ms).coerceAtLeast(0L)
+        if (System.currentTimeMillis() - lastSave > 2000) save()
+    }
 
     /** 1 kredi = 1 dakika. */
     fun buy(pkg: String, minutes: Int, now: Long): Boolean {
         tick(now)
         if (credits < minutes) return false
         credits -= minutes
-        until[pkg] = maxOf(until[pkg] ?: 0L, now) + minutes * 60_000L
+        bal[pkg] = (bal[pkg] ?: 0L) + minutes * 60_000L      // süre hemen akmaz, uygulama kullanıldıkça düşer
         save(); return true
     }
 
