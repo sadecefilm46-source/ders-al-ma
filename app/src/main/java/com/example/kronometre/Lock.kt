@@ -1,11 +1,15 @@
 package com.example.kronometre
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
@@ -17,37 +21,62 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** Kilitli bir uygulama öne gelirse ana ekrana atar ve kilit ekranını gösterir. */
+/**
+ * Kilitli uygulama öne gelirse: hakkı varsa izin verir ve SADECE o uygulama ekrandayken hakkı düşürür,
+ * hakkı yoksa (ya da bittiyse) ana ekrana atıp kilit ekranını gösterir.
+ */
 class LockService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var lastKick = 0L
+    private var fg: String? = null            // şu an ekranda olan uygulama
+    private var last = 0L
+    private var imes: Set<String> = emptySet() // klavye paketleri (ön plan sayılmaz)
+    private var n = 0
 
-    private var lastPoll = System.currentTimeMillis()
-
-    // Her saniye ucuz bir zaman kontrolü. Pencere sorgusu (ağır) sadece bir uygulamanın
-    // geçici süresi bittiği anda, bir kez yapılır.
-    private val poll = object : Runnable {
+    private val loop = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
-            if (Store.expiredBetween(lastPoll, now)) rootInActiveWindow?.packageName?.toString()?.let { enforce(it) }
-            lastPoll = now
+            val dt = (now - last).coerceIn(0L, 5000L); last = now
+            if (n++ % 60 == 0) refreshImes()
+            val p = fg
+            if (p != null && p in Store.locked && screenActive()) {
+                Store.consume(p, dt)                       // kullanıldıkça düşer
+                if (!Store.isAllowed(p)) kick(p)           // hak bitti
+            }
             handler.postDelayed(this, 1000)
         }
     }
 
+    private fun refreshImes() {
+        try {
+            imes = (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .enabledInputMethodList.map { it.packageName }.toSet()
+        } catch (_: Exception) {}
+    }
+
+    private fun screenActive(): Boolean {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return pm.isInteractive && !km.isKeyguardLocked
+    }
+
     override fun onServiceConnected() {
         Store.init(applicationContext)
-        handler.removeCallbacks(poll); handler.post(poll)
+        refreshImes(); last = System.currentTimeMillis()
+        handler.removeCallbacks(loop); handler.post(loop)
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        if (e?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) e.packageName?.toString()?.let { enforce(it) }
+        if (e?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val p = e.packageName?.toString() ?: return
+        if (p == "com.android.systemui" || p in imes) return
+        fg = p
+        if (p in Store.locked && !Store.isAllowed(p)) kick(p)
     }
 
-    private fun enforce(pkg: String) {
-        if (pkg == packageName) return
+    private fun kick(pkg: String) {
         val now = System.currentTimeMillis()
-        if (Store.isAllowed(pkg, now) || now - lastKick < 1500) return
+        if (now - lastKick < 1500) return
         lastKick = now
         performGlobalAction(GLOBAL_ACTION_HOME)
         startActivity(Intent(this, LockActivity::class.java)
