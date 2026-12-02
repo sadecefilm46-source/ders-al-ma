@@ -387,21 +387,21 @@ fun StoreScreen(apps: List<AppInfo>) {
                     Image(a.icon, null, Modifier.size(40.dp))
                     Column(Modifier.padding(start = 10.dp)) {
                         Text(a.label, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        Text(if (left > 0) "Açık · kalan ${mmss(left)}" else "Kilitli", fontSize = 13.sp,
+                        Text(if (left > 0) "Kalan hak: ${mmss(left)} (kullanıldıkça düşer)" else "Kilitli", fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
                 Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Chip("▲", false) { sel[a.pkg] = minOf(maxOf(1, floor(Store.credits).toInt()), n + 1) }
-                        Chip("▼", false) { sel[a.pkg] = maxOf(1, n - 1) }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        RoundBtn("▲", 40.dp) { sel[a.pkg] = minOf(999, n + 1) }
+                        RoundBtn("▼", 40.dp) { sel[a.pkg] = maxOf(1, n - 1) }
                     }
                     Text("$n dk\n= $n kredi", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                 }
                 Button(onClick = {
                     val ok = Store.buy(a.pkg, n, System.currentTimeMillis())
                     if (ok) sel[a.pkg] = 1
-                    Toast.makeText(ctx, if (ok) "$n dk kullanım hakkı alındı" else "Yetersiz kredi", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, if (ok) "$n dk kullanım hakkı alındı" else "Yetersiz kredi: $n gerekli, " + "%.2f".format(Store.credits) + " var", Toast.LENGTH_SHORT).show()
                 }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { Text("Satın al") }
             }
         }
